@@ -9,7 +9,6 @@
 package keywords
 
 import (
-	"container/list"
 	"fmt"
 	"sort"
 	"strings"
@@ -30,7 +29,7 @@ type Matcher struct {
 // NewMatcher returns a Matcher struct containing the initialized Aho-Corasick
 // Trie. The internal root will be nil if no valid keywords were provided.
 func NewMatcher(keywords []string) Matcher {
-	root := newACNode()
+	root := new(acNode)
 	hasKeywords := false
 
 	// Build basic Trie.
@@ -42,18 +41,14 @@ func NewMatcher(keywords []string) Matcher {
 		if len(lowerKwRunes) > 0 {
 			node := root
 			for _, r := range lowerKwRunes {
-				child, exists := node.children[r]
-				if !exists {
-					child = newACNode()
-					node.children[r] = child
+				child := node.getChild(r)
+				if child == nil {
+					child = new(acNode)
+					node.addChild(r, child)
 				}
 				node = child
 			}
-			// Store the length of the keyword ending at this node.
-			node.keywordLen = len(lowerKwRunes)
-			// Add length to matches list immediately; it will be augmented by
-			// failure links later.
-			node.matches = append(node.matches, node.keywordLen)
+			node.matches = append(node.matches, len(lowerKwRunes))
 			hasKeywords = true
 		}
 	}
@@ -64,68 +59,43 @@ func NewMatcher(keywords []string) Matcher {
 	}
 
 	// Build Failure Links using BFS.
-	queue := list.New()
+	var queue []*acNode
 	root.fail = root // Root's failure link points to itself.
-	root.isProcessed = true
 
 	// Start BFS with root's direct children.
-	for _, node := range root.children {
-		node.fail = root                                          // Nodes at depth 1 fail to root.
-		node.matches = append(node.matches, node.fail.matches...) // Collect matches from fail link.
-		node.isProcessed = true
-		queue.PushBack(node)
+	for i := range root.children {
+		child := root.children[i].child
+		child.fail = root
+		child.matches = mergeMatches(child.matches, root.fail.matches)
+		queue = append(queue, child)
 	}
 
-	for queue.Len() > 0 {
-		currentNode := queue.Remove(queue.Front()).(*acNode)
+	for len(queue) > 0 {
+		currentNode := queue[0]
+		queue = queue[1:]
 
-		// Iterate through all possible transitions (runes).
-		for r, nextNode := range currentNode.children {
-			if nextNode.isProcessed {
-				continue
-			} // Avoid reprocessing.
+		for i := range currentNode.children {
+			r := currentNode.children[i].r
+			nextNode := currentNode.children[i].child
 
 			failureNode := currentNode.fail
-			// Find the longest proper suffix of currentNode+r that is a prefix
-			// of some keyword.
-			for failureNode != root && failureNode.children[r] == nil {
+			for failureNode != root && failureNode.getChild(r) == nil {
 				failureNode = failureNode.fail
 			}
 
-			if nextNodeTarget, exists := failureNode.children[r]; exists {
-				nextNode.fail = nextNodeTarget
+			if target := failureNode.getChild(r); target != nil {
+				nextNode.fail = target
 			} else {
-				// No suffix found (even from root), fail back to root.
 				nextNode.fail = root
 			}
 
-			// Collect matches from the failure link node.
-			// Use a map to avoid duplicate lengths if multiple paths lead to
-			// the same length match.
-			matchSet := make(map[int]struct{})
-			// Add matches from current node first (keywords ending exactly here).
-			for _, m := range nextNode.matches {
-				matchSet[m] = struct{}{}
+			if len(nextNode.fail.matches) > 0 {
+				nextNode.matches = mergeMatches(nextNode.matches, nextNode.fail.matches)
 			}
-			// Add matches from the node pointed to by the failure link
-			// (suffixes that are keywords).
-			if nextNode.fail != nil {
-				for _, m := range nextNode.fail.matches {
-					matchSet[m] = struct{}{}
-				}
-			}
-			// Update matches list from the set to ensure uniqueness.
-			nextNode.matches = make([]int, 0, len(matchSet))
-			for m := range matchSet {
-				nextNode.matches = append(nextNode.matches, m)
-			}
-
-			nextNode.isProcessed = true
-			queue.PushBack(nextNode)
+			queue = append(queue, nextNode)
 		}
 	}
 
-	// Return Matcher with the populated root.
 	return Matcher{root: root}
 }
 
@@ -157,20 +127,14 @@ func Highlight(text string, matcher Matcher, tag string, attributes map[string]s
 
 	currentNode := matcher.root
 	for i, r := range runes {
-		lowerRune := unicode.ToLower(r)
+		rLower := toLowerFast(r)
 
-		// Follow failure links until a match for lowerRune is found or root
-		// is reached.
-		for currentNode != matcher.root && currentNode.children[lowerRune] == nil {
+		for currentNode != matcher.root && currentNode.getChild(rLower) == nil {
 			currentNode = currentNode.fail
 		}
-
-		// If a transition exists for lowerRune, take it.
-		if nextNode, exists := currentNode.children[lowerRune]; exists {
+		if nextNode := currentNode.getChild(rLower); nextNode != nil {
 			currentNode = nextNode
 		}
-		// Otherwise, currentNode remains where failure links led (or root if
-		// no transition from root).
 
 		// Check for all matches ending at this position (i).
 		if len(currentNode.matches) > 0 {
@@ -313,13 +277,15 @@ func Extract(text string, matcher Matcher) []string {
 	foundMatches := []matchInterval{}
 	currentNode := matcher.root
 	for i, r := range runes {
-		lowerRune := unicode.ToLower(r)
-		for currentNode != matcher.root && currentNode.children[lowerRune] == nil {
+		rLower := toLowerFast(r)
+
+		for currentNode != matcher.root && currentNode.getChild(rLower) == nil {
 			currentNode = currentNode.fail
 		}
-		if nextNode, exists := currentNode.children[lowerRune]; exists {
+		if nextNode := currentNode.getChild(rLower); nextNode != nil {
 			currentNode = nextNode
 		}
+
 		if len(currentNode.matches) > 0 {
 			for _, matchLen := range currentNode.matches {
 				if matchLen <= 0 {
@@ -385,22 +351,76 @@ func Extract(text string, matcher Matcher) []string {
 	return extracted
 }
 
-// acNode represents a node in the Aho-Corasick Trie.
-type acNode struct {
-	children    map[rune]*acNode
-	fail        *acNode // Failure link.
-	matches     []int   // Lengths of keywords ending at this node (or via failure links).
-	isProcessed bool    // Helper flag for building failure links.
-	keywordLen  int     // Length of the primary keyword ending exactly at this node (if any).
+// mergeMatches combines two match slices into a unique slice.
+func mergeMatches(a, b []int) []int {
+	if len(b) == 0 {
+		return a
+	}
+	if len(a) == 0 {
+		res := make([]int, len(b))
+		copy(res, b)
+		return res
+	}
+	matchSet := make(map[int]struct{}, len(a)+len(b))
+	for _, m := range a {
+		matchSet[m] = struct{}{}
+	}
+	for _, m := range b {
+		matchSet[m] = struct{}{}
+	}
+	res := make([]int, 0, len(matchSet))
+	for m := range matchSet {
+		res = append(res, m)
+	}
+	return res
 }
 
-// newACNode creates a new Aho-Corasick Trie node.
-func newACNode() *acNode {
-	return &acNode{
-		children:    make(map[rune]*acNode),
-		fail:        nil,
-		matches:     nil,
-		isProcessed: false,
-		keywordLen:  0,
+// toLowerFast converts ASCII and Cyrillic runes to lower-case without
+// calling unicode.ToLower function or accessing heavy tables.
+func toLowerFast(r rune) rune {
+	if r < 128 {
+		if 'A' <= r && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
 	}
+	if 0x0410 <= r && r <= 0x042F { // Cyrillic А-Я -> а-я
+		return r + 32
+	}
+	if 0x0400 <= r && r <= 0x040F { // Cyrillic Ѐ-Џ -> ѐ-џ
+		return r + 80
+	}
+	return unicode.ToLower(r)
+}
+
+// childEntry represents a transition target for a rune.
+type childEntry struct {
+	r     rune
+	child *acNode
+}
+
+// acNode represents a node in the Aho-Corasick Trie.
+type acNode struct {
+	children []childEntry // Compact linear slice for cache-friendly fast transitions.
+	fail     *acNode      // Failure link.
+	matches  []int        // Lengths of keywords ending at this node.
+}
+
+func (n *acNode) getChild(r rune) *acNode {
+	for i := range n.children {
+		if n.children[i].r == r {
+			return n.children[i].child
+		}
+	}
+	return nil
+}
+
+func (n *acNode) addChild(r rune, child *acNode) {
+	for i := range n.children {
+		if n.children[i].r == r {
+			n.children[i].child = child
+			return
+		}
+	}
+	n.children = append(n.children, childEntry{r: r, child: child})
 }

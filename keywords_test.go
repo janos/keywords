@@ -522,6 +522,10 @@ var benchmarkResult string
 // to prevent compiler optimization.
 var benchmarkResultSlice []string
 
+// benchmarkMatcher is a package-level variable for NewMatcher benchmarks
+// to prevent compiler optimization.
+var benchmarkMatcher keywords.Matcher
+
 // BenchmarkHighlight measures the performance of the Highlight function.
 func BenchmarkHighlight(b *testing.B) {
 	text := `
@@ -615,6 +619,40 @@ func BenchmarkHighlightCyrillic(b *testing.B) {
 
 	for b.Loop() {
 		benchmarkResult = keywords.Highlight(text, matcher, tag, attributes)
+	}
+}
+
+// BenchmarkNewMatcher measures the performance of building a Matcher.
+func BenchmarkNewMatcher(b *testing.B) {
+	keywordsList := []string{
+		"highlight", "keyword phrases", "keywords", "function", "benchmarking", "bench",
+		"crème brûlée", "sample text", "realistic workload",
+		"test", "missing keyword", "document",
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		benchmarkMatcher = keywords.NewMatcher(keywordsList)
+	}
+}
+
+// BenchmarkNewMatcherCyrillic measures the performance of building a Matcher with Cyrillic keywords.
+func BenchmarkNewMatcherCyrillic(b *testing.B) {
+	keywordsList := []string{
+		"београд", "град", "србије", "саве", "дунав", "историја", "културни",
+		"центар", "универзитет", "образовање", "тврђаву", "скадарлију",
+		"храм светог саве", "музеје", "живот", "клима", "развој",
+		"ћирилично писмо", "наука", "технологија",
+		"планина", "море", "село", "воз", "аеродром", "индустрија", "позориште",
+		"фестивал", "спорт", "фудбал", "кошарка", "музика", "филм", "уметност",
+		"политика", "здравство", "туризам", "екологија", "пољопривреда", "архитектура",
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		benchmarkMatcher = keywords.NewMatcher(keywordsList)
 	}
 }
 
